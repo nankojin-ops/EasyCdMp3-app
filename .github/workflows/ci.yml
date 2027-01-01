@@ -90,6 +90,31 @@ jobs:
               sys.exit(1)
           print(f"Encoding check passed: {len(cs_files)} cs, {len(ps1_files)} ps1, {len(xaml_files)} xaml, start.bat")
 
+      - name: Check ci.yml is BOM-free pure ASCII
+        shell: python3 {0}
+        run: |
+          import sys
+
+          path = ".github/workflows/ci.yml"
+          data = open(path, "rb").read()
+          errors = []
+          if not data:
+              errors.append(f"Empty file: {path}")
+          if data.startswith(b"\xef\xbb\xbf"):
+              errors.append(f"Unexpected UTF-8 BOM in {path}")
+          for lineno, raw_line in enumerate(data.splitlines(True), 1):
+              bad = [b for b in raw_line if b >= 0x80]
+              if bad:
+                  sample = ", ".join(f"0x{b:02X}" for b in bad[:8])
+                  errors.append(
+                      f"Non-ASCII byte in {path}:{lineno} (count={len(bad)}, sample=[{sample}]); use ASCII or [char]0x...."
+                  )
+          if errors:
+              for e in errors:
+                  print("ERROR:", e)
+              sys.exit(1)
+          print(f"CI ASCII check passed: {path} ({len(data)} bytes)")
+
       - name: Build tests (Release, C# 5.0, TreatWarningsAsErrors)
         run: dotnet build tests/EasyCdMp3.Tests/EasyCdMp3.Tests.csproj -c Release
 
@@ -140,7 +165,7 @@ jobs:
           $winFiles = Get-ChildItem -LiteralPath 'src/Windows' -File -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
           $csFiles = @($coreFiles) + @($winFiles)
 
-          # サブディレクトリ混入防止確認
+          # Ensure subdirectories are not included
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           $outDll = Join-Path $env:TEMP 'EasyCdMp3.Net48.Verify.dll'
           & $csc /nologo /target:library /langversion:5 /codepage:65001 /warnaserror+ /out:$outDll /r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Net.dll $csFiles
@@ -176,7 +201,14 @@ jobs:
           Add-Type -Path (@($coreFiles) + @($winFiles)) -CompilerParameters $cp
 
           $tmpRoot = Join-Path $env:TEMP ('easycdmp3_mf_smoke_' + [Guid]::NewGuid().ToString('N'))
-          $specialDir = Join-Path $tmpRoot 'テスト 100%'
+          $jpTest = -join ([char[]]@(0x30C6, 0x30B9, 0x30C8))
+          $jpLang = -join ([char[]]@(0x65E5, 0x672C, 0x8A9E))
+          $jpSong = [string][char]0x66F2
+          $jpArtist = $jpTest + (-join ([char[]]@(0x30A2, 0x30FC, 0x30C6, 0x30A3, 0x30B9, 0x30C8)))
+          $jpAlbum = 'CI' + (-join ([char[]]@(0x691C, 0x8A3C, 0x30A2, 0x30EB, 0x30D0, 0x30E0)))
+          $jpWavName = 'test_100%#1_' + $jpLang + '.wav'
+          $jpMp3Name = 'out_100%#1_' + $jpLang + '.mp3'
+          $specialDir = Join-Path $tmpRoot ($jpTest + ' 100%')
           New-Item -ItemType Directory -Path $specialDir -Force | Out-Null
 
           function New-SineWav {
@@ -227,7 +259,7 @@ jobs:
                   @{ Name = 'wav_48k.wav'; SR = 48000; Ch = 2; Out = (Join-Path $tmpRoot 'out_48k.mp3') },
                   @{ Name = 'wav_22k.wav'; SR = 22050; Ch = 2; Out = (Join-Path $tmpRoot 'out_22k.mp3') },
                   @{ Name = 'wav_mono.wav'; SR = 44100; Ch = 1; Out = (Join-Path $tmpRoot 'out_mono.mp3') },
-                  @{ Name = 'test_100%#1_日本語.wav'; SR = 44100; Ch = 2; Out = (Join-Path $specialDir 'out_100%#1_日本語.mp3') }
+                  @{ Name = $jpWavName; SR = 44100; Ch = 2; Out = (Join-Path $specialDir $jpMp3Name) }
               )
 
               foreach ($c in $cases) {
@@ -237,9 +269,9 @@ jobs:
                   $tempEnc = $c.Out + '.t.mp3'
                   $transcoder.TranscodeFileToMp3($wavPath, $quality, $tempEnc, $null, $null, $ct)
                   $meta = New-Object EasyCdMp3.Core.TrackMetadata
-                  $meta.Title = "テスト曲 $($c.Name)"
-                  $meta.Artist = 'テストアーティスト'
-                  $meta.Album = 'CI検証アルバム'
+                  $meta.Title = $jpTest + $jpSong + ' ' + $c.Name
+                  $meta.Artist = $jpArtist
+                  $meta.Album = $jpAlbum
                   $meta.TrackNumber = 1
                   $meta.Year = 2027
                   [EasyCdMp3.Core.Id3v2Builder]::WriteTaggedMp3File($fsObj, $tempEnc, $c.Out, $meta)
@@ -248,13 +280,13 @@ jobs:
                       throw "Output MP3 missing or empty: $($c.Out)"
                   }
                   $readBack = [EasyCdMp3.Core.Id3v2Reader]::ReadFromFile($fsObj, $c.Out, $logger)
-                  if ($readBack.Title -ne $meta.Title -or $readBack.Year -ne 2027) {
+                  if ($readBack.Title -cne $meta.Title -or $readBack.Artist -cne $meta.Artist -or $readBack.Album -cne $meta.Album -or $readBack.Year -ne 2027) {
                       throw "ID3v2.3 round-trip mismatch for $($c.Name)"
                   }
                   Write-Host "Transcode + ID3v2.3 OK: $($c.Name) ($($fi.Length) bytes)"
               }
 
-              # EncodePcmToMp3 直接供給テスト（VirtualCdBackend 1曲1秒分）
+              # Direct EncodePcmToMp3 feed test (VirtualCdBackend, 1 track, 1 second)
               $pcmOut = Join-Path $tmpRoot 'direct_pcm.mp3'
               $vcd = New-Object EasyCdMp3.Core.VirtualCdBackend
               $pcmBuf = New-Object byte[] (75 * 2352)

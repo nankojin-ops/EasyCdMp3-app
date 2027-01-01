@@ -55,6 +55,15 @@ namespace EasyCdMp3.Tests
                 TestAssert.True(batBytes[i] < 0x80, "start.bat must be pure ASCII");
             }
             AssertStrictCrlf(batBytes, 0, "start.bat");
+
+            string ciPath = Path.Combine(root, ".github", "workflows", "ci.yml");
+            byte[] ciBytes = File.ReadAllBytes(ciPath);
+            TestAssert.True(ciBytes.Length > 0, "ci.yml must not be empty");
+            TestAssert.False(HasUtf8Bom(ciBytes), "ci.yml must NOT have BOM");
+            for (int i = 0; i < ciBytes.Length; i++)
+            {
+                TestAssert.True(ciBytes[i] < 0x80, "ci.yml must be pure ASCII (offset " + i + ", byte 0x" + ciBytes[i].ToString("X2") + ")");
+            }
         }
 
         private static void TestCsprojAndCoreIsolation()
@@ -187,7 +196,17 @@ namespace EasyCdMp3.Tests
             TestAssert.Contains(ci, "ubuntu-latest", "linux job");
             TestAssert.Contains(ci, "windows-latest", "windows job");
             TestAssert.Contains(ci, "csc.exe", "net48 csc verify");
-            TestAssert.Contains(ci, "test_100%#1_日本語.wav", "special char wav test");
+            TestAssert.Contains(ci, "test_100%#1_", "special char wav test prefix");
+            TestAssert.Contains(ci, "out_100%#1_", "special char mp3 output prefix");
+            TestAssert.Contains(ci, " 100%", "special char dir suffix");
+            TestAssert.Contains(ci, "0x30C6, 0x30B9, 0x30C8", "Japanese test word code points");
+            TestAssert.Contains(ci, "0x65E5, 0x672C, 0x8A9E", "Japanese language word code points");
+            TestAssert.Contains(ci, "0x66F2", "Japanese song word code point");
+            TestAssert.Contains(ci, "0x30A2, 0x30FC, 0x30C6, 0x30A3, 0x30B9, 0x30C8", "Japanese artist code points");
+            TestAssert.Contains(ci, "0x691C, 0x8A3C, 0x30A2, 0x30EB, 0x30D0, 0x30E0", "Japanese album code points");
+            TestAssert.Contains(ci, "$jpWavName", "runtime wav variable");
+            TestAssert.Contains(ci, "$jpMp3Name", "runtime mp3 variable");
+            TestAssert.Contains(ci, "Check ci.yml is BOM-free pure ASCII", "CI non-ASCII regression check");
             TestAssert.Contains(ci, "EncodePcmToMp3", "direct PCM encode smoke test");
         }
 
