@@ -668,6 +668,7 @@ namespace EasyCdMp3.Tests
         public static void Register(List<TestCaseEntry> tests)
         {
             tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToMfUri %/#・日本語・スペース変換", TestLocalPathToMfUri));
+            tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToSinkFilePath 検証・正規化・境界値", TestLocalPathToSinkFilePath));
             tests.Add(new TestCaseEntry("WindowsInterop: TST-029/030 ドライブパス検証とTOCフォールバック限定条件", TestDrivePathAndFallbackRules));
             tests.Add(new TestCaseEntry("WindowsInterop: JobRunnerBridge 進捗キュー・ロックフリーキャンセル・完了状態", TestJobRunnerBridge));
         }
@@ -686,6 +687,88 @@ namespace EasyCdMp3.Tests
             }
 
             TestAssert.ThrowsAppError(delegate() { MediaFoundationTranscoder.LocalPathToMfUri("bad\0path"); }, AppErrorCode.OutputPathInvalid, "null char rejected");
+        }
+
+        private static void TestLocalPathToSinkFilePath()
+        {
+            using (TempDirectoryScope tmp = new TempDirectoryScope("mfsink_"))
+            {
+                string normal = tmp.GetSubPath("normal.mp3");
+                string normalResolved = MediaFoundationTranscoder.LocalPathToSinkFilePath(normal);
+                TestAssert.Equal(Path.GetFullPath(normal), normalResolved, "normal path preserved");
+                TestAssert.DoesNotContain(normalResolved, "file://", "normal path has no file://");
+
+                string special = tmp.GetSubPath("out_100%#1_%20_日本語 space.mp3");
+                string specialResolved = MediaFoundationTranscoder.LocalPathToSinkFilePath(special);
+                TestAssert.Equal(Path.GetFullPath(special), specialResolved, "special chars preserved unescaped");
+                TestAssert.DoesNotContain(specialResolved, "file://", "no file:// scheme");
+                TestAssert.Contains(specialResolved, "100%#1_%20_日本語 space.mp3", "raw %, #, %20, Japanese, internal space retained");
+                TestAssert.Equal(specialResolved, MediaFoundationTranscoder.LocalPathToSinkFilePath(specialResolved), "idempotent");
+
+                string relCurrent = MediaFoundationTranscoder.LocalPathToSinkFilePath("./out.mp3");
+                TestAssert.Equal(Path.GetFullPath("./out.mp3"), relCurrent, "relative ./out.mp3 resolved");
+                string relParent = MediaFoundationTranscoder.LocalPathToSinkFilePath("../out.mp3");
+                TestAssert.Equal(Path.GetFullPath("../out.mp3"), relParent, "relative ../out.mp3 resolved");
+
+                string dottedMiddle = tmp.Path + Path.DirectorySeparatorChar + "sub" + Path.DirectorySeparatorChar + "." + Path.DirectorySeparatorChar + ".." + Path.DirectorySeparatorChar + "resolved.mp3";
+                string dottedResolved = MediaFoundationTranscoder.LocalPathToSinkFilePath(dottedMiddle);
+                TestAssert.Equal(Path.GetFullPath(Path.Combine(tmp.Path, "resolved.mp3")), dottedResolved, "middle dot segments normalized");
+
+                string[] invalidInputs = new string[]
+                {
+                    null,
+                    "",
+                    "   ",
+                    "\0",
+                    "\n",
+                    "\x7F",
+                    "\uFEFF" + normal,
+                    " " + normal,
+                    normal + " ",
+                    "file:///C:/out.mp3",
+                    "FILE:///tmp/out.mp3",
+                    "file:out.mp3",
+                    "http://example.com/a.mp3",
+                    "https://example.com/a.mp3",
+                    "data:audio/mp3;base64,AAAA",
+                    "C:relative.mp3",
+                    @"\\.\COM1",
+                    @"\\?\C:\out.mp3",
+                    @"\??\C:\out.mp3",
+                    "//./C:/out.mp3",
+                    @"\/.\C:\out.mp3",
+                    "//?/C:/out.mp3",
+                    "/??/C:/out.mp3",
+                    tmp.Path + Path.DirectorySeparatorChar,
+                    ".",
+                    "..",
+                    "./",
+                    "../",
+                    "dir/.",
+                    "dir/..",
+                    Path.GetPathRoot(tmp.Path)
+                };
+
+                for (int i = 0; i < invalidInputs.Length; i++)
+                {
+                    string candidate = invalidInputs[i];
+                    string label = "invalid sink path index " + i.ToString();
+                    TestAssert.ThrowsAppError(
+                        delegate() { MediaFoundationTranscoder.LocalPathToSinkFilePath(candidate); },
+                        AppErrorCode.OutputPathInvalid,
+                        label);
+                }
+
+                if (Path.DirectorySeparatorChar == '\\')
+                {
+                    string uncValid = @"\\server\share\dir\out.mp3";
+                    TestAssert.Equal(Path.GetFullPath(uncValid), MediaFoundationTranscoder.LocalPathToSinkFilePath(uncValid), "Windows UNC file path allowed");
+                    TestAssert.ThrowsAppError(
+                        delegate() { MediaFoundationTranscoder.LocalPathToSinkFilePath(@"\\server\share"); },
+                        AppErrorCode.OutputPathInvalid,
+                        "Windows UNC share root rejected");
+                }
+            }
         }
 
         private static void TestDrivePathAndFallbackRules()

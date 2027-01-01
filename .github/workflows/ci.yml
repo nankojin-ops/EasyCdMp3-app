@@ -301,6 +301,23 @@ jobs:
                   throw "Direct EncodePcmToMp3 output missing or empty."
               }
               Write-Host "Direct EncodePcmToMp3 OK ($($pfi.Length) bytes)."
+          } catch {
+              $err = $_
+              $cur = $err.Exception
+              $depth = 0
+              while ($null -ne $cur -and $depth -lt 10) {
+                  $hrHex = '0x{0:X8}' -f $cur.HResult
+                  Write-Host ("[MF Smoke Exception] depth={0} type={1} hr={2} message={3}" -f $depth, $cur.GetType().FullName, $hrHex, $cur.Message)
+                  if ($cur -is [EasyCdMp3.Core.AppException]) {
+                      Write-Host ("[MF Smoke AppException] ErrorCode={0} TechnicalDetail={1} UserMessage={2}" -f $cur.ErrorCode, $cur.TechnicalDetail, $cur.UserMessage)
+                  }
+                  $cur = $cur.InnerException
+                  $depth++
+              }
+              if (-not [string]::IsNullOrEmpty($err.ScriptStackTrace)) {
+                  Write-Host ("[MF Smoke ScriptStackTrace] {0}" -f $err.ScriptStackTrace)
+              }
+              throw
           } finally {
               if (Test-Path -LiteralPath $tmpRoot) {
                   Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

@@ -42,6 +42,115 @@ namespace EasyCdMp3.Windows
             return uri.AbsoluteUri;
         }
 
+        public static string LocalPathToSinkFilePath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Path for Media Foundation sink is empty.");
+            }
+            if (PathSanitizer.ContainsControlOrNullChar(path) || path.IndexOf('\uFEFF') >= 0)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Path contains control characters.");
+            }
+            if (path.Length != path.Trim().Length)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Path must not have leading or trailing whitespace.");
+            }
+
+            if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "URI scheme is not allowed for Media Foundation sink path.");
+            }
+
+            string slashNormalized = path.Replace('/', '\\');
+            if (slashNormalized.StartsWith(@"\\.\", StringComparison.Ordinal)
+                || slashNormalized.StartsWith(@"\\?\", StringComparison.Ordinal)
+                || slashNormalized.StartsWith(@"\??\", StringComparison.Ordinal))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Device namespace path is not allowed for Media Foundation sink.");
+            }
+
+            bool isDriveLetterPrefix = path.Length >= 2
+                && ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z'))
+                && path[1] == ':';
+            if (isDriveLetterPrefix && !PathSanitizer.IsWindowsDriveAbsolutePath(path))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Drive-relative path is not allowed for Media Foundation sink.");
+            }
+
+            Uri rawUri;
+            if (!PathSanitizer.IsWindowsDriveAbsolutePath(path)
+                && Uri.TryCreate(path, UriKind.Absolute, out rawUri)
+                && !rawUri.IsFile)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Only local file path is allowed for Media Foundation sink.");
+            }
+
+            if (slashNormalized.EndsWith("\\", StringComparison.Ordinal))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+            }
+
+            int lastSep = slashNormalized.LastIndexOf('\\');
+            string lastSegment = (lastSep >= 0) ? slashNormalized.Substring(lastSep + 1) : slashNormalized;
+            if (string.Equals(lastSegment, ".", StringComparison.Ordinal)
+                || string.Equals(lastSegment, "..", StringComparison.Ordinal))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+            }
+
+            string fullPath;
+            try
+            {
+                fullPath = Path.GetFullPath(path);
+            }
+            catch (PathTooLongException ex)
+            {
+                throw new AppException(AppErrorCode.OutputPathTooLong, "Output path is too long.", ex);
+            }
+            catch (ArgumentException ex)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output path format is invalid.", ex);
+            }
+            catch (NotSupportedException ex)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output path format is not supported.", ex);
+            }
+            catch (System.Security.SecurityException ex)
+            {
+                throw new AppException(AppErrorCode.OutputAccessDenied, "Output path access is denied.", ex);
+            }
+
+            string fullSlashNormalized = fullPath.Replace('/', '\\');
+            if (fullSlashNormalized.StartsWith(@"\\.\", StringComparison.Ordinal)
+                || fullSlashNormalized.StartsWith(@"\\?\", StringComparison.Ordinal)
+                || fullSlashNormalized.StartsWith(@"\??\", StringComparison.Ordinal))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Device namespace path is not allowed for Media Foundation sink.");
+            }
+
+            if (fullSlashNormalized.EndsWith("\\", StringComparison.Ordinal)
+                || string.IsNullOrEmpty(Path.GetFileName(fullPath)))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+            }
+
+            string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+            if (root.Length > 0
+                && string.Equals(fullSlashNormalized.TrimEnd('\\'), root.Replace('/', '\\').TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+            }
+
+            Uri uri;
+            if (!Uri.TryCreate(fullPath, UriKind.Absolute, out uri) || !uri.IsFile)
+            {
+                throw new AppException(AppErrorCode.OutputPathInvalid, "Only local file path is allowed for Media Foundation sink.");
+            }
+
+            return fullPath;
+        }
+
         public MfDiagnosticResult Diagnose()
         {
             return MediaFoundationDiagnostics.CheckAvailability(_logger);
@@ -69,7 +178,7 @@ namespace EasyCdMp3.Windows
             PcmSampleEncoding inputEncoding = MapPcmEncodingFromBits(inputBitsPerSample);
             PcmFormat inputFormat = PcmConverter.CreateValidatedFormat(inputEncoding, inputBitsPerSample, inputSampleRate, inputChannels, 0u);
             AudioQuality normalizedQuality = QualityPresets.NormalizeOrDefault(quality);
-            string outputUri = LocalPathToMfUri(tempOutputMp3Path);
+            string outputFilePath = LocalPathToSinkFilePath(tempOutputMp3Path);
 
             bool comInitialized = false;
             bool mfStarted = false;
@@ -88,7 +197,7 @@ namespace EasyCdMp3.Windows
                 outputType = SelectBestMp3OutputType(normalizedQuality, warningCallback, out outSampleRate, out outChannels, out outBitrateKbps);
 
                 uint streamIndex;
-                sinkWriter = CreateMp3SinkWriter(outputUri, outputType, outSampleRate, outChannels, out inputType, out writerAttrs, out streamIndex);
+                sinkWriter = CreateMp3SinkWriter(outputFilePath, outputType, outSampleRate, outChannels, out inputType, out writerAttrs, out streamIndex);
                 int hr = sinkWriter.BeginWriting();
                 ThrowIfFailed(hr, AppErrorCode.MediaFoundationMp3Unavailable, "IMFSinkWriter.BeginWriting failed");
 
@@ -144,7 +253,7 @@ namespace EasyCdMp3.Windows
 
             AudioQuality normalizedQuality = QualityPresets.NormalizeOrDefault(quality);
             string sourceUri = LocalPathToMfUri(sourceFilePath);
-            string outputUri = LocalPathToMfUri(tempOutputMp3Path);
+            string outputFilePath = LocalPathToSinkFilePath(tempOutputMp3Path);
 
             bool comInitialized = false;
             bool mfStarted = false;
@@ -178,7 +287,7 @@ namespace EasyCdMp3.Windows
                 outputType = SelectBestMp3OutputType(normalizedQuality, warningCallback, out outSampleRate, out outChannels, out outBitrateKbps);
 
                 uint sinkStreamIndex;
-                sinkWriter = CreateMp3SinkWriter(outputUri, outputType, outSampleRate, outChannels, out inputType, out writerAttrs, out sinkStreamIndex);
+                sinkWriter = CreateMp3SinkWriter(outputFilePath, outputType, outSampleRate, outChannels, out inputType, out writerAttrs, out sinkStreamIndex);
                 hr = sinkWriter.BeginWriting();
                 ThrowIfFailed(hr, AppErrorCode.MediaFoundationMp3Unavailable, "IMFSinkWriter.BeginWriting failed");
 
@@ -511,7 +620,7 @@ namespace EasyCdMp3.Windows
         }
 
         private static IMFSinkWriter CreateMp3SinkWriter(
-            string outputUri,
+            string outputFilePath,
             IMFMediaType outputType,
             int outSampleRate,
             int outChannels,
@@ -536,7 +645,7 @@ namespace EasyCdMp3.Windows
             hr = writerAttrs.SetUINT32(ref throttlingKey, 1u);
             ThrowIfFailed(hr, AppErrorCode.MediaFoundationMp3Unavailable, "SetUINT32(DISABLE_THROTTLING) failed");
 
-            hr = MediaFoundationInterop.MFCreateSinkWriterFromURL(outputUri, IntPtr.Zero, writerAttrs, out sinkWriter);
+            hr = MediaFoundationInterop.MFCreateSinkWriterFromURL(outputFilePath, IntPtr.Zero, writerAttrs, out sinkWriter);
             ThrowIfFailed(hr, AppErrorCode.OutputAccessDenied, "MFCreateSinkWriterFromURL failed");
 
             try
