@@ -671,6 +671,7 @@ namespace EasyCdMp3.Tests
             tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToSinkFilePath 検証・正規化・境界値", TestLocalPathToSinkFilePath));
             tests.Add(new TestCaseEntry("WindowsInterop: TST-029/030 ドライブパス検証とTOCフォールバック限定条件", TestDrivePathAndFallbackRules));
             tests.Add(new TestCaseEntry("WindowsInterop: JobRunnerBridge 進捗キュー・ロックフリーキャンセル・完了状態", TestJobRunnerBridge));
+            tests.Add(new TestCaseEntry("WindowsInterop: Media Foundation 主要 GUID 定数の公式値契約", TestMediaFoundationGuidContracts));
         }
 
         private static void TestLocalPathToMfUri()
@@ -813,6 +814,27 @@ namespace EasyCdMp3.Tests
                 TestAssert.True(bridge.IsFinished, "finished");
                 TestAssert.Equal("DONE", (string)bridge.Result, "result preserved");
             }
+        }
+
+        private static void TestMediaFoundationGuidContracts()
+        {
+            TestAssert.Equal(new Guid("73647561-0000-0010-8000-00AA00389B71"), MediaFoundationInterop.MFMediaType_Audio, "MFMediaType_Audio");
+            TestAssert.Equal(new Guid("00000001-0000-0010-8000-00AA00389B71"), MediaFoundationInterop.MFAudioFormat_PCM, "MFAudioFormat_PCM");
+            TestAssert.Equal(new Guid("00000003-0000-0010-8000-00AA00389B71"), MediaFoundationInterop.MFAudioFormat_Float, "MFAudioFormat_Float");
+            TestAssert.Equal(new Guid("00000055-0000-0010-8000-00AA00389B71"), MediaFoundationInterop.MFAudioFormat_MP3, "MFAudioFormat_MP3");
+            TestAssert.Equal(new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f"), MediaFoundationInterop.MF_MT_MAJOR_TYPE, "MF_MT_MAJOR_TYPE");
+            TestAssert.Equal(new Guid("f7e34c9a-42e8-4714-b74b-cb29d72c35e5"), MediaFoundationInterop.MF_MT_SUBTYPE, "MF_MT_SUBTYPE");
+            TestAssert.Equal(new Guid("37e48bf5-645e-4c5b-89de-ada9e29b696a"), MediaFoundationInterop.MF_MT_AUDIO_NUM_CHANNELS, "MF_MT_AUDIO_NUM_CHANNELS");
+            TestAssert.Equal(new Guid("5faeeae7-0290-4c31-9e8a-c534f68d9dba"), MediaFoundationInterop.MF_MT_AUDIO_SAMPLES_PER_SECOND, "MF_MT_AUDIO_SAMPLES_PER_SECOND");
+            TestAssert.Equal(new Guid("1aab75c8-cfef-451c-ab95-ac034b8e1731"), MediaFoundationInterop.MF_MT_AUDIO_AVG_BYTES_PER_SECOND, "MF_MT_AUDIO_AVG_BYTES_PER_SECOND");
+            TestAssert.Equal(new Guid("322de230-9eeb-43bd-ab7a-ff412251541d"), MediaFoundationInterop.MF_MT_AUDIO_BLOCK_ALIGNMENT, "MF_MT_AUDIO_BLOCK_ALIGNMENT");
+            TestAssert.Equal(new Guid("f2deb57f-40fa-4764-aa33-ed4f2d1ff669"), MediaFoundationInterop.MF_MT_AUDIO_BITS_PER_SAMPLE, "MF_MT_AUDIO_BITS_PER_SAMPLE");
+            TestAssert.Equal(new Guid("55fb5765-644a-4caf-8479-938983bb1588"), MediaFoundationInterop.MF_MT_AUDIO_CHANNEL_MASK, "MF_MT_AUDIO_CHANNEL_MASK");
+            TestAssert.Equal(new Guid("c9173739-5e56-461c-b713-46fb995cb95f"), MediaFoundationInterop.MF_MT_ALL_SAMPLES_INDEPENDENT, "MF_MT_ALL_SAMPLES_INDEPENDENT");
+            TestAssert.Equal(new Guid("b6bc765f-4c3b-40a4-bd51-2535b66fe09d"), MediaFoundationInterop.MF_MT_USER_DATA, "MF_MT_USER_DATA");
+            TestAssert.Equal(new Guid("150ff23f-4abc-478b-ac4f-e1916fba1cca"), MediaFoundationInterop.MF_TRANSCODE_CONTAINERTYPE, "MF_TRANSCODE_CONTAINERTYPE");
+            TestAssert.Equal(new Guid("e438b912-83f1-4de6-9e3a-9ffbc6dd24d1"), MediaFoundationInterop.MFTranscodeContainerType_MP3, "MFTranscodeContainerType_MP3");
+            TestAssert.Equal(new Guid("6c990d33-bb8e-477a-8598-0d5d96fcd88a"), MediaFoundationInterop.MF_PD_DURATION, "MF_PD_DURATION");
         }
     }
 }
