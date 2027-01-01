@@ -1,0 +1,17 @@
+# .NET / C# ビルド成果物
+bin/
+obj/
+.vs/
+*.user
+TestResults/
+
+# 一時出力・キャッシュ
+*.mp3
+*.wav
+.cache/
+tmp/
+
+# 品質ハーネス生成物
+review.diff
+**/review.diff
+artifacts/agent-quality/
