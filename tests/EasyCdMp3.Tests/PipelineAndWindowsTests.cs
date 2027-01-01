@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using EasyCdMp3.Core;
@@ -669,9 +671,11 @@ namespace EasyCdMp3.Tests
         {
             tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToMfUri %/#・日本語・スペース変換", TestLocalPathToMfUri));
             tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToSinkFilePath 検証・正規化・境界値", TestLocalPathToSinkFilePath));
+            tests.Add(new TestCaseEntry("WindowsInterop: LocalPathToSourceFilePath 検証・正規化・境界値", TestLocalPathToSourceFilePath));
             tests.Add(new TestCaseEntry("WindowsInterop: TST-029/030 ドライブパス検証とTOCフォールバック限定条件", TestDrivePathAndFallbackRules));
             tests.Add(new TestCaseEntry("WindowsInterop: JobRunnerBridge 進捗キュー・ロックフリーキャンセル・完了状態", TestJobRunnerBridge));
             tests.Add(new TestCaseEntry("WindowsInterop: Media Foundation 主要 GUID 定数の公式値契約", TestMediaFoundationGuidContracts));
+            tests.Add(new TestCaseEntry("WindowsInterop: MFCreateFile 系定数・P/Invoke契約・SafeReleaseComPointer・MapCreateFileError", TestMediaFoundationFileAndErrorContracts));
         }
 
         private static void TestLocalPathToMfUri()
@@ -835,6 +839,226 @@ namespace EasyCdMp3.Tests
             TestAssert.Equal(new Guid("150ff23f-4abc-478b-ac4f-e1916fba1cca"), MediaFoundationInterop.MF_TRANSCODE_CONTAINERTYPE, "MF_TRANSCODE_CONTAINERTYPE");
             TestAssert.Equal(new Guid("e438b912-83f1-4de6-9e3a-9ffbc6dd24d1"), MediaFoundationInterop.MFTranscodeContainerType_MP3, "MFTranscodeContainerType_MP3");
             TestAssert.Equal(new Guid("6c990d33-bb8e-477a-8598-0d5d96fcd88a"), MediaFoundationInterop.MF_PD_DURATION, "MF_PD_DURATION");
+        }
+
+        private static void TestLocalPathToSourceFilePath()
+        {
+            using (TempDirectoryScope tmp = new TempDirectoryScope("mfsrc_"))
+            {
+                string normal = tmp.GetSubPath("normal.wav");
+                string normalResolved = MediaFoundationTranscoder.LocalPathToSourceFilePath(normal);
+                TestAssert.Equal(Path.GetFullPath(normal), normalResolved, "normal source path preserved");
+                TestAssert.DoesNotContain(normalResolved, "file://", "normal source path has no file://");
+
+                string specialDir = tmp.GetSubPath("テスト 100%");
+                string special = Path.Combine(specialDir, "test_100%#1_%20_日本語 space.wav");
+                string specialResolved = MediaFoundationTranscoder.LocalPathToSourceFilePath(special);
+                TestAssert.Equal(Path.GetFullPath(special), specialResolved, "special chars preserved unescaped");
+                TestAssert.DoesNotContain(specialResolved, "file://", "no file:// scheme");
+                TestAssert.Contains(specialResolved, "テスト 100%", "Japanese directory with % and space retained");
+                TestAssert.Contains(specialResolved, "test_100%#1_%20_日本語 space.wav", "raw %, #, %20, Japanese, internal space retained");
+                TestAssert.Equal(specialResolved, MediaFoundationTranscoder.LocalPathToSourceFilePath(specialResolved), "idempotent");
+
+                string malformedTokens = tmp.GetSubPath("bad%ZZ%2#frag1#frag2_a&b+c=d!().wav");
+                string malformedResolved = MediaFoundationTranscoder.LocalPathToSourceFilePath(malformedTokens);
+                TestAssert.Equal(Path.GetFullPath(malformedTokens), malformedResolved, "invalid % and multiple # preserved");
+                TestAssert.Contains(malformedResolved, "bad%ZZ%2#frag1#frag2_a&b+c=d!().wav", "raw punctuation order preserved");
+
+                string unicodeEdge = tmp.GetSubPath("か\u3099_\uD83C\uDFB5.wav");
+                string unicodeResolved = MediaFoundationTranscoder.LocalPathToSourceFilePath(unicodeEdge);
+                TestAssert.Equal(Path.GetFullPath(unicodeEdge), unicodeResolved, "NFD combining char and surrogate pair preserved");
+
+                string relCurrent = MediaFoundationTranscoder.LocalPathToSourceFilePath("./in.wav");
+                TestAssert.Equal(Path.GetFullPath("./in.wav"), relCurrent, "relative ./in.wav resolved");
+                string relParent = MediaFoundationTranscoder.LocalPathToSourceFilePath("../in.wav");
+                TestAssert.Equal(Path.GetFullPath("../in.wav"), relParent, "relative ../in.wav resolved");
+
+                string dottedMiddle = tmp.Path + Path.DirectorySeparatorChar + "sub" + Path.DirectorySeparatorChar + "." + Path.DirectorySeparatorChar + ".." + Path.DirectorySeparatorChar + "resolved.wav";
+                string dottedResolved = MediaFoundationTranscoder.LocalPathToSourceFilePath(dottedMiddle);
+                TestAssert.Equal(Path.GetFullPath(Path.Combine(tmp.Path, "resolved.wav")), dottedResolved, "middle dot segments normalized");
+
+                string minPath = (Path.DirectorySeparatorChar == '\\') ? @"C:\a" : "/a";
+                TestAssert.Equal(Path.GetFullPath(minPath), MediaFoundationTranscoder.LocalPathToSourceFilePath(minPath), "minimal root file path allowed");
+
+                string[] invalidInputs = new string[]
+                {
+                    null,
+                    "",
+                    " ",
+                    "   ",
+                    "\t",
+                    "\u3000",
+                    " " + normal,
+                    normal + " ",
+                    "\u3000" + normal,
+                    normal + "\u3000",
+                    "\t" + normal,
+                    normal + "\t",
+                    "\uFEFF" + normal,
+                    tmp.GetSubPath("mid\uFEFFname.wav"),
+                    normal + "\uFEFF",
+                    "\0",
+                    tmp.GetSubPath("a\0b.wav"),
+                    "\x01",
+                    "\x07",
+                    "\x08",
+                    "\n",
+                    "\r",
+                    "\x1B",
+                    "\x1F",
+                    "\x7F",
+                    "file:///C:/in.wav",
+                    "FILE:///tmp/in.wav",
+                    "file:in.wav",
+                    "http://example.com/a.wav",
+                    "https://example.com/a.wav",
+                    "data:audio/wav;base64,AAAA",
+                    "ftp://example.com/a.wav",
+                    "ms-appx:///a.wav",
+                    "C:audio.wav",
+                    "c:audio.wav",
+                    @"D:sub\audio.wav",
+                    @"\\.\COM1",
+                    @"\\?\C:\a.wav",
+                    @"\??\C:\a.wav",
+                    "//./COM1",
+                    "//?/C:/a.wav",
+                    "/??/C:/a.wav",
+                    @"\/.\COM1",
+                    @"\?/C:\a.wav",
+                    @"/\.\C:\a.wav",
+                    @"\\/\COM1",
+                    @"C:\",
+                    "C:/",
+                    @"\",
+                    "/",
+                    Path.GetPathRoot(tmp.Path),
+                    tmp.Path + Path.DirectorySeparatorChar,
+                    ".",
+                    "..",
+                    "./",
+                    "../",
+                    "dir/.",
+                    "dir/..",
+                    @"\\server",
+                    @"\\server\share",
+                    @"\\server\share\"
+                };
+
+                for (int i = 0; i < invalidInputs.Length; i++)
+                {
+                    string candidate = invalidInputs[i];
+                    string label = "invalid source path index " + i.ToString();
+                    AppException ex = TestAssert.ThrowsAppError(
+                        delegate() { MediaFoundationTranscoder.LocalPathToSourceFilePath(candidate); },
+                        AppErrorCode.InputFileNotFound,
+                        label);
+                    TestAssert.False(PathSanitizer.ContainsControlOrNullChar(ex.Message), label + " message has no control char");
+                    TestAssert.False(PathSanitizer.ContainsControlOrNullChar(ex.TechnicalDetail), label + " detail has no control char");
+                    if (!string.IsNullOrEmpty(candidate) && candidate.Length >= 8)
+                    {
+                        TestAssert.DoesNotContain(ex.Message, candidate, label + " message leaks raw input");
+                        TestAssert.DoesNotContain(ex.TechnicalDetail, candidate, label + " detail leaks raw input");
+                    }
+                }
+
+                string uncFile = @"\\server\share\dir\file.wav";
+                if (Path.DirectorySeparatorChar == '\\')
+                {
+                    TestAssert.Equal(Path.GetFullPath(uncFile), MediaFoundationTranscoder.LocalPathToSourceFilePath(uncFile), "Windows UNC source file path allowed");
+                }
+                else
+                {
+                    TestAssert.ThrowsAppError(
+                        delegate() { MediaFoundationTranscoder.LocalPathToSourceFilePath(uncFile); },
+                        AppErrorCode.InputFileNotFound,
+                        "non-Windows UNC source file path rejected");
+                }
+            }
+        }
+
+        private static void TestMediaFoundationFileAndErrorContracts()
+        {
+            Type interopType = typeof(MediaFoundationInterop);
+
+            AssertLiteralConstant<uint>(interopType, "MF_ACCESSMODE_READ", 1u);
+            AssertLiteralConstant<uint>(interopType, "MF_OPENMODE_FAIL_IF_NOT_EXIST", 0u);
+            AssertLiteralConstant<uint>(interopType, "MF_FILEFLAGS_NONE", 0u);
+            AssertLiteralConstant<int>(interopType, "ErrorFileNotFoundHResult", unchecked((int)0x80070002));
+            AssertLiteralConstant<int>(interopType, "ErrorPathNotFoundHResult", unchecked((int)0x80070003));
+
+            TestAssert.Equal(1u, MediaFoundationInterop.MF_ACCESSMODE_READ, "MF_ACCESSMODE_READ");
+            TestAssert.Equal(0u, MediaFoundationInterop.MF_OPENMODE_FAIL_IF_NOT_EXIST, "MF_OPENMODE_FAIL_IF_NOT_EXIST");
+            TestAssert.Equal(0u, MediaFoundationInterop.MF_FILEFLAGS_NONE, "MF_FILEFLAGS_NONE");
+            TestAssert.Equal(unchecked((int)0x80070002), MediaFoundationInterop.ErrorFileNotFoundHResult, "ErrorFileNotFoundHResult");
+            TestAssert.Equal(unchecked((int)0x80070003), MediaFoundationInterop.ErrorPathNotFoundHResult, "ErrorPathNotFoundHResult");
+
+            MethodInfo createFile = interopType.GetMethod("MFCreateFile", BindingFlags.Public | BindingFlags.Static);
+            TestAssert.NotNull(createFile, "MFCreateFile method exists");
+            TestAssert.Equal(typeof(int), createFile.ReturnType, "MFCreateFile return type");
+            object[] createFileAttrs = createFile.GetCustomAttributes(typeof(DllImportAttribute), false);
+            TestAssert.Equal(1, createFileAttrs.Length, "MFCreateFile DllImport attribute");
+            DllImportAttribute createFileDll = (DllImportAttribute)createFileAttrs[0];
+            TestAssert.Equal("mfplat.dll", createFileDll.Value, "MFCreateFile DLL");
+            TestAssert.True(createFileDll.ExactSpelling, "MFCreateFile ExactSpelling");
+            TestAssert.Equal(CharSet.Unicode, createFileDll.CharSet, "MFCreateFile CharSet.Unicode");
+            ParameterInfo[] createFileParams = createFile.GetParameters();
+            TestAssert.Equal(5, createFileParams.Length, "MFCreateFile parameter count");
+            TestAssert.Equal(typeof(uint), createFileParams[0].ParameterType, "MFCreateFile param 0");
+            TestAssert.Equal(typeof(uint), createFileParams[1].ParameterType, "MFCreateFile param 1");
+            TestAssert.Equal(typeof(uint), createFileParams[2].ParameterType, "MFCreateFile param 2");
+            TestAssert.Equal(typeof(string), createFileParams[3].ParameterType, "MFCreateFile param 3");
+            object[] p3Marshal = createFileParams[3].GetCustomAttributes(typeof(MarshalAsAttribute), false);
+            TestAssert.Equal(1, p3Marshal.Length, "MFCreateFile param 3 MarshalAs");
+            TestAssert.Equal(UnmanagedType.LPWStr, ((MarshalAsAttribute)p3Marshal[0]).Value, "MFCreateFile param 3 LPWStr");
+            TestAssert.Equal(typeof(IntPtr).MakeByRefType(), createFileParams[4].ParameterType, "MFCreateFile param 4");
+            TestAssert.True(createFileParams[4].IsOut, "MFCreateFile param 4 IsOut");
+
+            MethodInfo createReader = interopType.GetMethod("MFCreateSourceReaderFromByteStream", BindingFlags.Public | BindingFlags.Static);
+            TestAssert.NotNull(createReader, "MFCreateSourceReaderFromByteStream method exists");
+            TestAssert.Equal(typeof(int), createReader.ReturnType, "MFCreateSourceReaderFromByteStream return type");
+            object[] createReaderAttrs = createReader.GetCustomAttributes(typeof(DllImportAttribute), false);
+            TestAssert.Equal(1, createReaderAttrs.Length, "MFCreateSourceReaderFromByteStream DllImport attribute");
+            DllImportAttribute createReaderDll = (DllImportAttribute)createReaderAttrs[0];
+            TestAssert.Equal("mfreadwrite.dll", createReaderDll.Value, "MFCreateSourceReaderFromByteStream DLL");
+            TestAssert.True(createReaderDll.ExactSpelling, "MFCreateSourceReaderFromByteStream ExactSpelling");
+            // DllImport で CharSet を省略した場合、CLR リフレクションは CharSetNotSpec に対応する CharSet.None を返す（文字列引数なし）
+            TestAssert.Equal(CharSet.None, createReaderDll.CharSet, "MFCreateSourceReaderFromByteStream CharSet.None (omitted default)");
+            ParameterInfo[] createReaderParams = createReader.GetParameters();
+            TestAssert.Equal(3, createReaderParams.Length, "MFCreateSourceReaderFromByteStream parameter count");
+            TestAssert.Equal(typeof(IntPtr), createReaderParams[0].ParameterType, "MFCreateSourceReaderFromByteStream param 0");
+            TestAssert.Equal(typeof(IMFAttributes), createReaderParams[1].ParameterType, "MFCreateSourceReaderFromByteStream param 1");
+            TestAssert.Equal(typeof(IMFSourceReader).MakeByRefType(), createReaderParams[2].ParameterType, "MFCreateSourceReaderFromByteStream param 2");
+            TestAssert.True(createReaderParams[2].IsOut, "MFCreateSourceReaderFromByteStream param 2 IsOut");
+
+            MediaFoundationInterop.SafeReleaseComPointer(IntPtr.Zero);
+            MediaFoundationInterop.SafeReleaseComPointer(IntPtr.Zero);
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            {
+                // 非 Windows 環境専用ガード（Windows 上ではダミーポインタを絶対解放しない）
+                MediaFoundationInterop.SafeReleaseComPointer(new IntPtr(1));
+            }
+
+            TestAssert.Equal(AppErrorCode.InputFileNotFound, MediaFoundationTranscoder.MapCreateFileError(unchecked((int)0x80070002)), "ERROR_FILE_NOT_FOUND");
+            TestAssert.Equal(AppErrorCode.InputFileNotFound, MediaFoundationTranscoder.MapCreateFileError(unchecked((int)0x80070003)), "ERROR_PATH_NOT_FOUND");
+            TestAssert.Equal(AppErrorCode.DrmProtectedOrUnreadable, MediaFoundationTranscoder.MapCreateFileError(AtomicFileWriter.ErrorAccessDeniedHResult), "ERROR_ACCESS_DENIED");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(MediaFoundationInterop.MF_E_UNSUPPORTED_BYTESTREAM_TYPE), "MF_E_UNSUPPORTED_BYTESTREAM_TYPE");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(unchecked((int)0x80004005)), "E_FAIL");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(unchecked((int)0x80070057)), "E_INVALIDARG");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(unchecked((int)0xC00D36FA)), "MF_E_CANNOT_CREATE_SINK");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(int.MinValue), "int.MinValue");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(0), "S_OK non-throwing");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(1), "S_FALSE non-throwing");
+            TestAssert.Equal(AppErrorCode.UnsupportedInputFormat, MediaFoundationTranscoder.MapCreateFileError(int.MaxValue), "int.MaxValue non-throwing");
+        }
+
+        private static void AssertLiteralConstant<T>(Type ownerType, string fieldName, T expectedValue)
+        {
+            FieldInfo field = ownerType.GetField(fieldName, BindingFlags.Public | BindingFlags.Static);
+            TestAssert.NotNull(field, fieldName + " field exists");
+            TestAssert.True(field.IsLiteral, fieldName + " is const literal");
+            TestAssert.Equal(typeof(T), field.FieldType, fieldName + " field type");
+            TestAssert.Equal(expectedValue, (T)field.GetRawConstantValue(), fieldName + " raw value");
         }
     }
 }

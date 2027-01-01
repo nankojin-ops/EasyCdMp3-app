@@ -37,6 +37,11 @@ namespace EasyCdMp3.Windows
         public const uint MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED = 0x00000020u;
         public const uint MF_SOURCE_READERF_STREAMTICK = 0x00000100u;
 
+        // MF_FILE_ACCESSMODE / MF_FILE_OPENMODE / MF_FILE_FLAGS
+        public const uint MF_ACCESSMODE_READ = 1u;
+        public const uint MF_OPENMODE_FAIL_IF_NOT_EXIST = 0u;
+        public const uint MF_FILEFLAGS_NONE = 0u;
+
         // HRESULT
         public const int MF_E_INVALIDREQUEST = unchecked((int)0xC00D36B2);
         public const int MF_E_INVALIDSTREAMNUMBER = unchecked((int)0xC00D36B3);
@@ -46,6 +51,10 @@ namespace EasyCdMp3.Windows
         public const int MF_E_NOT_FOUND = unchecked((int)0xC00D36D5);
         public const int MF_E_ATTRIBUTENOTFOUND = unchecked((int)0xC00D36E6);
         public const int MF_E_TOPO_CODEC_NOT_FOUND = unchecked((int)0xC00D5212);
+
+        // Win32 HRESULT (HRESULT_FROM_WIN32); 0x80070005 は AtomicFileWriter.ErrorAccessDeniedHResult を再利用
+        public const int ErrorFileNotFoundHResult = unchecked((int)0x80070002);
+        public const int ErrorPathNotFoundHResult = unchecked((int)0x80070003);
 
         public static readonly Guid MFMediaType_Audio = new Guid("73647561-0000-0010-8000-00AA00389B71");
         public static readonly Guid MFAudioFormat_PCM = new Guid("00000001-0000-0010-8000-00AA00389B71");
@@ -93,9 +102,23 @@ namespace EasyCdMp3.Windows
             [In] IMFAttributes pCodecConfig,
             out IMFCollection ppAvailableTypes);
 
+        [DllImport("mfplat.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        public static extern int MFCreateFile(
+            uint accessMode,
+            uint openMode,
+            uint flags,
+            [In, MarshalAs(UnmanagedType.LPWStr)] string pwszFileURL,
+            out IntPtr ppIByteStream);
+
         [DllImport("mfreadwrite.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
         public static extern int MFCreateSourceReaderFromURL(
             [In, MarshalAs(UnmanagedType.LPWStr)] string pwszURL,
+            [In] IMFAttributes pAttributes,
+            out IMFSourceReader ppSourceReader);
+
+        [DllImport("mfreadwrite.dll", ExactSpelling = true)]
+        public static extern int MFCreateSourceReaderFromByteStream(
+            [In] IntPtr pByteStream,
             [In] IMFAttributes pAttributes,
             out IMFSourceReader ppSourceReader);
 
@@ -122,6 +145,23 @@ namespace EasyCdMp3.Windows
                 && Marshal.IsComObject(comObj))
             {
                 Marshal.FinalReleaseComObject(comObj);
+            }
+        }
+
+        /// <summary>
+        /// 所有権を持つ単独の生 COM IUnknown ポインタ（IntPtr）を Win32NT 環境で安全に解放する。
+        /// </summary>
+        /// <remarks>
+        /// 借用ポインタ、非 IUnknown ポインタ、および RCW（Marshal.IsComObject 対象）との併用は禁止する。
+        /// IntPtr は値型のため、呼び出し元は復帰直後に必ず IntPtr.Zero を代入して二重解放を防ぐこと。
+        /// 読み取り専用の MFCreateFile バイトストリームは IMFByteStream::Close() 呼び出し不要で、
+        /// 最終 Release()（参照カウント 0）によってファイルハンドルが解放される前提とする。
+        /// </remarks>
+        public static void SafeReleaseComPointer(IntPtr comPtr)
+        {
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT && comPtr != IntPtr.Zero)
+            {
+                Marshal.Release(comPtr);
             }
         }
     }

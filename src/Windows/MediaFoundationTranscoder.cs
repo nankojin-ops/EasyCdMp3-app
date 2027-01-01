@@ -44,30 +44,65 @@ namespace EasyCdMp3.Windows
 
         public static string LocalPathToSinkFilePath(string path)
         {
+            return ValidateAndNormalizeLocalFilePath(path, true);
+        }
+
+        public static string LocalPathToSourceFilePath(string path)
+        {
+            return ValidateAndNormalizeLocalFilePath(path, false);
+        }
+
+        private static string ValidateAndNormalizeLocalFilePath(string path, bool isSink)
+        {
+            AppErrorCode invalidCode = isSink ? AppErrorCode.OutputPathInvalid : AppErrorCode.InputFileNotFound;
+            AppErrorCode tooLongCode = isSink ? AppErrorCode.OutputPathTooLong : AppErrorCode.InputFileNotFound;
+            AppErrorCode accessDeniedCode = isSink ? AppErrorCode.OutputAccessDenied : AppErrorCode.DrmProtectedOrUnreadable;
+            string role = isSink ? "sink" : "source";
+            string kindTitle = isSink ? "Output" : "Input";
+
             if (string.IsNullOrWhiteSpace(path))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Path for Media Foundation sink is empty.");
+                throw new AppException(invalidCode, "Path for Media Foundation " + role + " is empty.");
             }
             if (PathSanitizer.ContainsControlOrNullChar(path) || path.IndexOf('\uFEFF') >= 0)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Path contains control characters.");
+                throw new AppException(invalidCode, "Path contains control characters.");
             }
             if (path.Length != path.Trim().Length)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Path must not have leading or trailing whitespace.");
+                throw new AppException(invalidCode, "Path must not have leading or trailing whitespace.");
             }
 
             if (path.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "URI scheme is not allowed for Media Foundation sink path.");
+                throw new AppException(invalidCode, "URI scheme is not allowed for Media Foundation " + role + " path.");
             }
 
             string slashNormalized = path.Replace('/', '\\');
             if (slashNormalized.StartsWith(@"\\.\", StringComparison.Ordinal)
                 || slashNormalized.StartsWith(@"\\?\", StringComparison.Ordinal)
-                || slashNormalized.StartsWith(@"\??\", StringComparison.Ordinal))
+                || slashNormalized.StartsWith(@"\??\", StringComparison.Ordinal)
+                || slashNormalized.StartsWith(@"\?\", StringComparison.Ordinal)
+                || slashNormalized.StartsWith(@"\\\", StringComparison.Ordinal))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Device namespace path is not allowed for Media Foundation sink.");
+                throw new AppException(invalidCode, "Device namespace path is not allowed for Media Foundation " + role + ".");
+            }
+
+            if (slashNormalized.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                if (Path.DirectorySeparatorChar != '\\')
+                {
+                    throw new AppException(invalidCode, "Only local file path is allowed for Media Foundation " + role + ".");
+                }
+                string uncBody = slashNormalized.Substring(2);
+                string[] uncParts = uncBody.Split('\\');
+                if (uncParts.Length < 3
+                    || uncParts[0].Length == 0
+                    || uncParts[1].Length == 0
+                    || uncParts[2].Length == 0)
+                {
+                    throw new AppException(invalidCode, kindTitle + " " + role + " path must specify a file name.");
+                }
             }
 
             bool isDriveLetterPrefix = path.Length >= 2
@@ -75,7 +110,7 @@ namespace EasyCdMp3.Windows
                 && path[1] == ':';
             if (isDriveLetterPrefix && !PathSanitizer.IsWindowsDriveAbsolutePath(path))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Drive-relative path is not allowed for Media Foundation sink.");
+                throw new AppException(invalidCode, "Drive-relative path is not allowed for Media Foundation " + role + ".");
             }
 
             Uri rawUri;
@@ -83,12 +118,12 @@ namespace EasyCdMp3.Windows
                 && Uri.TryCreate(path, UriKind.Absolute, out rawUri)
                 && !rawUri.IsFile)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Only local file path is allowed for Media Foundation sink.");
+                throw new AppException(invalidCode, "Only local file path is allowed for Media Foundation " + role + ".");
             }
 
             if (slashNormalized.EndsWith("\\", StringComparison.Ordinal))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+                throw new AppException(invalidCode, kindTitle + " " + role + " path must specify a file name.");
             }
 
             int lastSep = slashNormalized.LastIndexOf('\\');
@@ -96,7 +131,7 @@ namespace EasyCdMp3.Windows
             if (string.Equals(lastSegment, ".", StringComparison.Ordinal)
                 || string.Equals(lastSegment, "..", StringComparison.Ordinal))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+                throw new AppException(invalidCode, kindTitle + " " + role + " path must specify a file name.");
             }
 
             string fullPath;
@@ -106,46 +141,48 @@ namespace EasyCdMp3.Windows
             }
             catch (PathTooLongException ex)
             {
-                throw new AppException(AppErrorCode.OutputPathTooLong, "Output path is too long.", ex);
+                throw new AppException(tooLongCode, kindTitle + " path is too long.", ex);
             }
             catch (ArgumentException ex)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output path format is invalid.", ex);
+                throw new AppException(invalidCode, kindTitle + " path format is invalid.", ex);
             }
             catch (NotSupportedException ex)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output path format is not supported.", ex);
+                throw new AppException(invalidCode, kindTitle + " path format is not supported.", ex);
             }
             catch (System.Security.SecurityException ex)
             {
-                throw new AppException(AppErrorCode.OutputAccessDenied, "Output path access is denied.", ex);
+                throw new AppException(accessDeniedCode, kindTitle + " path access is denied.", ex);
             }
 
             string fullSlashNormalized = fullPath.Replace('/', '\\');
             if (fullSlashNormalized.StartsWith(@"\\.\", StringComparison.Ordinal)
                 || fullSlashNormalized.StartsWith(@"\\?\", StringComparison.Ordinal)
-                || fullSlashNormalized.StartsWith(@"\??\", StringComparison.Ordinal))
+                || fullSlashNormalized.StartsWith(@"\??\", StringComparison.Ordinal)
+                || fullSlashNormalized.StartsWith(@"\?\", StringComparison.Ordinal)
+                || fullSlashNormalized.StartsWith(@"\\\", StringComparison.Ordinal))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Device namespace path is not allowed for Media Foundation sink.");
+                throw new AppException(invalidCode, "Device namespace path is not allowed for Media Foundation " + role + ".");
             }
 
             if (fullSlashNormalized.EndsWith("\\", StringComparison.Ordinal)
                 || string.IsNullOrEmpty(Path.GetFileName(fullPath)))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+                throw new AppException(invalidCode, kindTitle + " " + role + " path must specify a file name.");
             }
 
             string root = Path.GetPathRoot(fullPath) ?? string.Empty;
             if (root.Length > 0
                 && string.Equals(fullSlashNormalized.TrimEnd('\\'), root.Replace('/', '\\').TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Output sink path must specify a file name.");
+                throw new AppException(invalidCode, kindTitle + " " + role + " path must specify a file name.");
             }
 
             Uri uri;
             if (!Uri.TryCreate(fullPath, UriKind.Absolute, out uri) || !uri.IsFile)
             {
-                throw new AppException(AppErrorCode.OutputPathInvalid, "Only local file path is allowed for Media Foundation sink.");
+                throw new AppException(invalidCode, "Only local file path is allowed for Media Foundation " + role + ".");
             }
 
             return fullPath;
@@ -252,11 +289,12 @@ namespace EasyCdMp3.Windows
             }
 
             AudioQuality normalizedQuality = QualityPresets.NormalizeOrDefault(quality);
-            string sourceUri = LocalPathToMfUri(sourceFilePath);
+            string sourceLocalPath = LocalPathToSourceFilePath(sourceFilePath);
             string outputFilePath = LocalPathToSinkFilePath(tempOutputMp3Path);
 
             bool comInitialized = false;
             bool mfStarted = false;
+            IntPtr sourceByteStream = IntPtr.Zero;
             IMFSourceReader sourceReader = null;
             IMFMediaType outputType = null;
             IMFMediaType inputType = null;
@@ -267,8 +305,47 @@ namespace EasyCdMp3.Windows
             {
                 InitializeComAndMf(out comInitialized, out mfStarted);
 
-                int hr = MediaFoundationInterop.MFCreateSourceReaderFromURL(sourceUri, null, out sourceReader);
-                ThrowIfFailed(hr, MapSourceReaderError(hr), "MFCreateSourceReaderFromURL failed");
+                IntPtr tmpByteStream = IntPtr.Zero;
+                int hr = MediaFoundationInterop.MFCreateFile(
+                    MediaFoundationInterop.MF_ACCESSMODE_READ,
+                    MediaFoundationInterop.MF_OPENMODE_FAIL_IF_NOT_EXIST,
+                    MediaFoundationInterop.MF_FILEFLAGS_NONE,
+                    sourceLocalPath,
+                    out tmpByteStream);
+                if (hr >= 0 && tmpByteStream != IntPtr.Zero)
+                {
+                    sourceByteStream = tmpByteStream;
+                }
+                if (hr < 0)
+                {
+                    ThrowIfFailed(hr, MapCreateFileError(hr), "MFCreateFile failed");
+                }
+                if (sourceByteStream == IntPtr.Zero)
+                {
+                    throw new AppException(
+                        AppErrorCode.UnsupportedInputFormat,
+                        "MFCreateFile succeeded but returned null byte stream.");
+                }
+
+                IMFSourceReader tmpSourceReader = null;
+                hr = MediaFoundationInterop.MFCreateSourceReaderFromByteStream(
+                    sourceByteStream,
+                    null,
+                    out tmpSourceReader);
+                if (hr >= 0 && tmpSourceReader != null)
+                {
+                    sourceReader = tmpSourceReader;
+                }
+                if (hr < 0)
+                {
+                    ThrowIfFailed(hr, MapSourceReaderError(hr), "MFCreateSourceReaderFromByteStream failed");
+                }
+                if (sourceReader == null)
+                {
+                    throw new AppException(
+                        AppErrorCode.UnsupportedInputFormat,
+                        "MFCreateSourceReaderFromByteStream succeeded but returned null reader.");
+                }
 
                 hr = sourceReader.SetStreamSelection(MediaFoundationInterop.MF_SOURCE_READER_ALL_STREAMS, false);
                 ThrowIfFailed(hr, AppErrorCode.UnsupportedInputFormat, "SetStreamSelection(ALL_STREAMS, false) failed");
@@ -413,12 +490,28 @@ namespace EasyCdMp3.Windows
             finally
             {
                 // 単一所有の逆順解放
-                MediaFoundationInterop.SafeFinalReleaseComObject(sinkWriter);
-                MediaFoundationInterop.SafeFinalReleaseComObject(writerAttrs);
-                MediaFoundationInterop.SafeFinalReleaseComObject(inputType);
-                MediaFoundationInterop.SafeFinalReleaseComObject(outputType);
-                MediaFoundationInterop.SafeFinalReleaseComObject(sourceReader);
-                ShutdownComAndMf(mfStarted, comInitialized);
+                // 読み取り専用 MFCreateFile バイトストリームは IMFByteStream::Close() 不要で、
+                // sourceReader 解放後の最終 Release()（参照カウント 0）でハンドル解放される前提。
+                try
+                {
+                    try
+                    {
+                        MediaFoundationInterop.SafeFinalReleaseComObject(sinkWriter);
+                        MediaFoundationInterop.SafeFinalReleaseComObject(writerAttrs);
+                        MediaFoundationInterop.SafeFinalReleaseComObject(inputType);
+                        MediaFoundationInterop.SafeFinalReleaseComObject(outputType);
+                        MediaFoundationInterop.SafeFinalReleaseComObject(sourceReader);
+                    }
+                    finally
+                    {
+                        MediaFoundationInterop.SafeReleaseComPointer(sourceByteStream);
+                        sourceByteStream = IntPtr.Zero;
+                    }
+                }
+                finally
+                {
+                    ShutdownComAndMf(mfStarted, comInitialized);
+                }
             }
         }
 
@@ -1057,6 +1150,20 @@ namespace EasyCdMp3.Windows
                 && a.SampleRate == b.SampleRate
                 && a.Channels == b.Channels
                 && a.ChannelMask == b.ChannelMask;
+        }
+
+        public static AppErrorCode MapCreateFileError(int hr)
+        {
+            if (hr == MediaFoundationInterop.ErrorFileNotFoundHResult
+                || hr == MediaFoundationInterop.ErrorPathNotFoundHResult)
+            {
+                return AppErrorCode.InputFileNotFound;
+            }
+            if (hr == AtomicFileWriter.ErrorAccessDeniedHResult)
+            {
+                return AppErrorCode.DrmProtectedOrUnreadable;
+            }
+            return MapSourceReaderError(hr);
         }
 
         private static AppErrorCode MapSourceReaderError(int hr)
