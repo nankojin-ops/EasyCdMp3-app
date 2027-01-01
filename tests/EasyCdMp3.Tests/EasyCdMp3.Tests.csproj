@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RootNamespace>EasyCdMp3.Tests</RootNamespace>
+    <AssemblyName>EasyCdMp3.Tests</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Core\EasyCdMp3.Core.csproj" />
+    <ProjectReference Include="..\..\src\Windows\EasyCdMp3.Windows.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,276 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, "agent/**" ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  linux-unit-tests:
+    name: Linux Unit Tests & Encoding Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Check file encodings and line endings
+        shell: python3 {0}
+        run: |
+          import glob, sys
+
+          bom = b"\xef\xbb\xbf"
+          errors = []
+
+          cs_files = sorted(
+              glob.glob("src/Core/*.cs")
+              + glob.glob("src/Windows/*.cs")
+              + glob.glob("tests/EasyCdMp3.Tests/*.cs")
+          )
+          if not cs_files:
+              errors.append("No .cs files found.")
+          for path in cs_files:
+              data = open(path, "rb").read()
+              if not data.startswith(bom):
+                  errors.append(f"Missing UTF-8 BOM: {path}")
+              if b"\r" in data:
+                  errors.append(f"Unexpected CR in LF file: {path}")
+              try:
+                  data[3:].decode("utf-8")
+              except UnicodeDecodeError as ex:
+                  errors.append(f"Invalid UTF-8 in {path}: {ex}")
+
+          ps1_files = sorted(glob.glob("src/UI/*.ps1"))
+          if not ps1_files:
+              errors.append("No .ps1 files found.")
+          for path in ps1_files:
+              data = open(path, "rb").read()
+              if not data.startswith(bom):
+                  errors.append(f"Missing UTF-8 BOM: {path}")
+              stripped = data[3:].replace(b"\r\n", b"")
+              if b"\n" in stripped or b"\r" in stripped:
+                  errors.append(f"Non-CRLF line ending: {path}")
+              try:
+                  data[3:].decode("utf-8")
+              except UnicodeDecodeError as ex:
+                  errors.append(f"Invalid UTF-8 in {path}: {ex}")
+
+          xaml_files = sorted(glob.glob("src/UI/*.xaml"))
+          if not xaml_files:
+              errors.append("No .xaml files found.")
+          for path in xaml_files:
+              data = open(path, "rb").read()
+              if data.startswith(bom):
+                  errors.append(f"Unexpected BOM in XAML: {path}")
+              stripped = data.replace(b"\r\n", b"")
+              if b"\n" in stripped or b"\r" in stripped:
+                  errors.append(f"Non-CRLF line ending: {path}")
+              try:
+                  data.decode("utf-8")
+              except UnicodeDecodeError as ex:
+                  errors.append(f"Invalid UTF-8 in {path}: {ex}")
+
+          bat_data = open("start.bat", "rb").read()
+          if bat_data.startswith(bom):
+              errors.append("Unexpected BOM in start.bat")
+          if any(b >= 0x80 for b in bat_data):
+              errors.append("Non-ASCII byte in start.bat")
+          bat_stripped = bat_data.replace(b"\r\n", b"")
+          if b"\n" in bat_stripped or b"\r" in bat_stripped:
+              errors.append("Non-CRLF line ending: start.bat")
+
+          if errors:
+              for e in errors:
+                  print("ERROR:", e)
+              sys.exit(1)
+          print(f"Encoding check passed: {len(cs_files)} cs, {len(ps1_files)} ps1, {len(xaml_files)} xaml, start.bat")
+
+      - name: Build tests (Release, C# 5.0, TreatWarningsAsErrors)
+        run: dotnet build tests/EasyCdMp3.Tests/EasyCdMp3.Tests.csproj -c Release
+
+      - name: Run self-contained unit tests
+        run: dotnet run --no-restore --project tests/EasyCdMp3.Tests/EasyCdMp3.Tests.csproj -c Release
+
+  windows-verify:
+    name: Windows PS 5.1 / .NET 4.8 / Media Foundation Verification
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify PowerShell 5.1 syntax & MainWindow.xaml load
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $psPath = (Resolve-Path 'src/UI/EasyCdMp3.ps1').Path
+          $tokens = $null
+          $parseErrors = $null
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($psPath, [ref]$tokens, [ref]$parseErrors)
+          if ($parseErrors -and $parseErrors.Count -gt 0) {
+              foreach ($err in $parseErrors) {
+                  Write-Error "Parse error at line $($err.Extent.StartLineNumber): $($err.Message)"
+              }
+              exit 1
+          }
+          Write-Host "PowerShell 5.1 syntax OK."
+
+          Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+          $xamlPath = (Resolve-Path 'src/UI/MainWindow.xaml').Path
+          $sr = New-Object System.IO.StreamReader($xamlPath, [System.Text.Encoding]::UTF8, $false)
+          $xr = [System.Xml.XmlReader]::Create($sr)
+          try {
+              $window = [System.Windows.Markup.XamlReader]::Load($xr)
+              if ($null -eq $window) { throw "XamlReader.Load returned null." }
+              Write-Host "MainWindow.xaml load OK."
+          } finally {
+              $xr.Dispose()
+              $sr.Dispose()
+          }
+
+      - name: Compile with .NET Framework 4.8 csc.exe and Add-Type (/codepage:65001)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $coreFiles = Get-ChildItem -LiteralPath 'src/Core' -File -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
+          $winFiles = Get-ChildItem -LiteralPath 'src/Windows' -File -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
+          $csFiles = @($coreFiles) + @($winFiles)
+
+          # サブディレクトリ混入防止確認
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          $outDll = Join-Path $env:TEMP 'EasyCdMp3.Net48.Verify.dll'
+          & $csc /nologo /target:library /langversion:5 /codepage:65001 /warnaserror+ /out:$outDll /r:System.dll /r:System.Core.dll /r:System.Xml.dll /r:System.Net.dll $csFiles
+          if ($LASTEXITCODE -ne 0) {
+              throw "csc.exe net48 compile failed with exit code $LASTEXITCODE"
+          }
+          Remove-Item -LiteralPath $outDll -ErrorAction SilentlyContinue
+          Write-Host ".NET Framework 4.8 csc.exe compile OK ($($csFiles.Count) files)."
+
+          $cp = New-Object System.CodeDom.Compiler.CompilerParameters
+          $cp.GenerateInMemory = $true
+          $cp.CompilerOptions = '/codepage:65001'
+          $null = $cp.ReferencedAssemblies.Add('System.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Core.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Xml.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Net.dll')
+          Add-Type -Path $csFiles -CompilerParameters $cp
+          Write-Host "Add-Type compile OK."
+
+      - name: Media Foundation smoke tests (multi-rate, mono, PCM, %# Japanese path, ID3v2.3)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $coreFiles = Get-ChildItem -LiteralPath 'src/Core' -File -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
+          $winFiles = Get-ChildItem -LiteralPath 'src/Windows' -File -Filter '*.cs' | Sort-Object Name | ForEach-Object { $_.FullName }
+          $cp = New-Object System.CodeDom.Compiler.CompilerParameters
+          $cp.GenerateInMemory = $true
+          $cp.CompilerOptions = '/codepage:65001'
+          $null = $cp.ReferencedAssemblies.Add('System.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Core.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Xml.dll')
+          $null = $cp.ReferencedAssemblies.Add('System.Net.dll')
+          Add-Type -Path (@($coreFiles) + @($winFiles)) -CompilerParameters $cp
+
+          $tmpRoot = Join-Path $env:TEMP ('easycdmp3_mf_smoke_' + [Guid]::NewGuid().ToString('N'))
+          $specialDir = Join-Path $tmpRoot 'テスト 100%'
+          New-Item -ItemType Directory -Path $specialDir -Force | Out-Null
+
+          function New-SineWav {
+              param([string]$Path, [int]$SampleRate, [int]$Channels, [int]$Seconds)
+              $frames = $SampleRate * $Seconds
+              $dataSize = $frames * $Channels * 2
+              $fs = New-Object System.IO.FileStream($Path, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write)
+              $bw = New-Object System.IO.BinaryWriter($fs)
+              try {
+                  $bw.Write([System.Text.Encoding]::ASCII.GetBytes('RIFF'))
+                  $bw.Write([int](36 + $dataSize))
+                  $bw.Write([System.Text.Encoding]::ASCII.GetBytes('WAVE'))
+                  $bw.Write([System.Text.Encoding]::ASCII.GetBytes('fmt '))
+                  $bw.Write([int]16)
+                  $bw.Write([int16]1)
+                  $bw.Write([int16]$Channels)
+                  $bw.Write([int]$SampleRate)
+                  $bw.Write([int]($SampleRate * $Channels * 2))
+                  $bw.Write([int16]($Channels * 2))
+                  $bw.Write([int16]16)
+                  $bw.Write([System.Text.Encoding]::ASCII.GetBytes('data'))
+                  $bw.Write([int]$dataSize)
+                  for ($i = 0; $i -lt $frames; $i++) {
+                      $s = [int16]([Math]::Round([Math]::Sin(2.0 * [Math]::PI * 440.0 * $i / $SampleRate) * 10000.0))
+                      for ($c = 0; $c -lt $Channels; $c++) { $bw.Write($s) }
+                  }
+              } finally {
+                  $bw.Dispose()
+                  $fs.Dispose()
+              }
+          }
+
+          try {
+              $logger = New-Object EasyCdMp3.Core.DiagnosticLogger($tmpRoot)
+              $diag = [EasyCdMp3.Windows.MediaFoundationDiagnostics]::CheckAvailability($logger)
+              if (-not $diag.IsAvailable) {
+                  throw "Media Foundation MP3 encoder unavailable: $($diag.TechnicalDetail)"
+              }
+              Write-Host "MF Diagnostic: $($diag.TechnicalDetail)"
+
+              $transcoder = New-Object EasyCdMp3.Windows.MediaFoundationTranscoder($logger)
+              $fsObj = New-Object EasyCdMp3.Core.SystemFileSystem
+              $quality = New-Object EasyCdMp3.Core.AudioQuality(192, 2, 44100)
+              $ct = [System.Threading.CancellationToken]::None
+
+              $cases = @(
+                  @{ Name = 'wav_44k.wav'; SR = 44100; Ch = 2; Out = (Join-Path $tmpRoot 'out_44k.mp3') },
+                  @{ Name = 'wav_48k.wav'; SR = 48000; Ch = 2; Out = (Join-Path $tmpRoot 'out_48k.mp3') },
+                  @{ Name = 'wav_22k.wav'; SR = 22050; Ch = 2; Out = (Join-Path $tmpRoot 'out_22k.mp3') },
+                  @{ Name = 'wav_mono.wav'; SR = 44100; Ch = 1; Out = (Join-Path $tmpRoot 'out_mono.mp3') },
+                  @{ Name = 'test_100%#1_日本語.wav'; SR = 44100; Ch = 2; Out = (Join-Path $specialDir 'out_100%#1_日本語.mp3') }
+              )
+
+              foreach ($c in $cases) {
+                  $dir = if ($c.Name.Contains('%')) { $specialDir } else { $tmpRoot }
+                  $wavPath = Join-Path $dir $c.Name
+                  New-SineWav -Path $wavPath -SampleRate $c.SR -Channels $c.Ch -Seconds 1
+                  $tempEnc = $c.Out + '.t.mp3'
+                  $transcoder.TranscodeFileToMp3($wavPath, $quality, $tempEnc, $null, $null, $ct)
+                  $meta = New-Object EasyCdMp3.Core.TrackMetadata
+                  $meta.Title = "テスト曲 $($c.Name)"
+                  $meta.Artist = 'テストアーティスト'
+                  $meta.Album = 'CI検証アルバム'
+                  $meta.TrackNumber = 1
+                  $meta.Year = 2027
+                  [EasyCdMp3.Core.Id3v2Builder]::WriteTaggedMp3File($fsObj, $tempEnc, $c.Out, $meta)
+                  $fi = New-Object System.IO.FileInfo($c.Out)
+                  if (-not $fi.Exists -or $fi.Length -le 0) {
+                      throw "Output MP3 missing or empty: $($c.Out)"
+                  }
+                  $readBack = [EasyCdMp3.Core.Id3v2Reader]::ReadFromFile($fsObj, $c.Out, $logger)
+                  if ($readBack.Title -ne $meta.Title -or $readBack.Year -ne 2027) {
+                      throw "ID3v2.3 round-trip mismatch for $($c.Name)"
+                  }
+                  Write-Host "Transcode + ID3v2.3 OK: $($c.Name) ($($fi.Length) bytes)"
+              }
+
+              # EncodePcmToMp3 直接供給テスト（VirtualCdBackend 1曲1秒分）
+              $pcmOut = Join-Path $tmpRoot 'direct_pcm.mp3'
+              $vcd = New-Object EasyCdMp3.Core.VirtualCdBackend
+              $pcmBuf = New-Object byte[] (75 * 2352)
+              $null = $vcd.ReadRawSectors('VIRTUAL:', 0, 75, $pcmBuf, 0)
+              $transcoder.EncodePcmToMp3(44100, 2, 16, $quality, $pcmOut, [Action[EasyCdMp3.Core.IPcmStreamWriter]]{
+                  param($w)
+                  $w.WritePcm($pcmBuf, 0, $pcmBuf.Length)
+                  $w.Complete()
+              }, $null, $ct)
+              $pfi = New-Object System.IO.FileInfo($pcmOut)
+              if (-not $pfi.Exists -or $pfi.Length -le 0) {
+                  throw "Direct EncodePcmToMp3 output missing or empty."
+              }
+              Write-Host "Direct EncodePcmToMp3 OK ($($pfi.Length) bytes)."
+          } finally {
+              if (Test-Path -LiteralPath $tmpRoot) {
+                  Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+              }
+          }
